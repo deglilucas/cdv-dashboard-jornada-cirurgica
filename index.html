@@ -294,6 +294,10 @@
 
             <p class="hidden text-sm font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5" id="unknownStatusWarning"></p>
 
+            <!-- Consultas que ficaram de fora por não terem comparecimento (ver "PRESENÇA NA CONSULTA").
+                 no-print: o PDF mostra só o que foi analisado, sem expor a contagem de faltas. -->
+            <p class="hidden no-print text-sm font-semibold text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5" id="attendanceNotice"></p>
+
             <!-- Só aparece no PDF, no lugar dos campos de filtro (ver @media print). -->
             <p class="print-only text-sm font-semibold text-slate-700" id="filterSummaryConsultas"></p>
 
@@ -1167,6 +1171,12 @@
                 </div>
             </div>
 
+            <!-- Aparece só quando a planilha carregada NÃO traz a trava do financeiro (os `busca-*`):
+                 sem ela toda cirurgia realizada cai como pendente e o FEE estimado soma todas. -->
+            <p class="hidden text-base font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl px-4 py-3" id="faturamentoLockNotice">
+                ⚠️ A planilha carregada não traz a informação de trava (cirurgia já conferida no relatório financeiro). Por isso <strong>toda cirurgia realizada aparece como pendente</strong> e a estimativa de FEE abaixo soma todas elas. Para conferir o repasse, carregue o export com a coluna de trava (<em>Data Bloqueio</em>).
+            </p>
+
             <!-- Faturamento: KPI de FEE estimado a receber (ver renderFaturamentoFeeKpi) -->
             <div class="white-card rounded-2xl p-6 border-l-4 border-l-emerald-600 space-y-2" id="cardFaturamentoFee">
                 <div class="flex items-center gap-2 text-sm font-bold text-emerald-800 uppercase tracking-wider">
@@ -1653,7 +1663,16 @@
             if (typeof value === 'number' || /^\d+(\.\d+)?$/.test(String(value).trim())) {
                 const serial = parseFloat(value);
                 if (!isNaN(serial) && serial > 0) {
-                    return new Date(Math.round((serial - 25569) * 86400 * 1000));
+                    // Serial do Excel é data "ingênua" (sem fuso): 46363 = 07/12/2026, ponto.
+                    // Antes virava meia-noite UTC, que no Brasil (UTC-3) cai na NOITE DO DIA
+                    // ANTERIOR — o .xlsx do Farol mostrava a consulta de 07/12 como 06/12
+                    // (e o filtro de período abria um dia antes), enquanto o mesmo dado em
+                    // .csv saía certo. Agora a data é montada no fuso local, igual às
+                    // datas em texto dd/mm/aaaa; a fração do serial (hora) é preservada.
+                    const wholeDays = Math.floor(serial);
+                    const base = new Date(Date.UTC(1899, 11, 30) + wholeDays * 86400000);
+                    return new Date(base.getUTCFullYear(), base.getUTCMonth(), base.getUTCDate(),
+                        0, 0, 0, Math.round((serial - wholeDays) * 86400000));
                 }
             }
             const str = String(value).trim();
@@ -4148,7 +4167,7 @@
         // Nem sempre vem na exportação do Farol — a tabela mostra "quando disponível".
         // 'clientes - clientes_id → clientes_birthday' é o mesmo padrão de header do
         // formato "completo" citado acima, pro campo de nascimento.
-        function getPatientNascimento(item) { return getItemProp(item, ['Data de Nascimento', 'Data Nascimento', 'data_nascimento', 'Nascimento', 'nascimento', 'Data Nasc', 'clientes - clientes_id → clientes_birthday', 'Aniversário']); }
+        function getPatientNascimento(item) { return getItemProp(item, ['Data de Nascimento', 'Data Nascimento', 'data_nascimento', 'Nascimento', 'nascimento', 'Data Nasc', 'clientes - clientes_id → clientes_birthday', 'Aniversário', 'Paciente (data de nascimento)']); }
 
         // Extraído para função própria para ser reaproveitado pelas exportações
         // (planilha/csv/pdf) sem duplicar a regra de busca.
@@ -4718,6 +4737,85 @@
             // planilha, não do painel.
         }
 
+        // ================================================================
+        // PRESENÇA NA CONSULTA (2026-12-08)
+        // ----------------------------------------------------------------
+        // O export `busca-*` do Farol passou a trazer TAMBÉM quem faltou
+        // (`NÃO COMPARECEU`) e consultas cuja presença ainda não foi marcada
+        // (`AGUARDANDO RETORNO` na coluna "Status da consulta" — não confundir com
+        // o status da jornada). Quem faltou não tem procedimento, então, sem este
+        // filtro, entrava em "Total Atendidos", caía em "Sem Status" e derrubava a
+        // conversão: o MESMO recorte dava números diferentes dos do export antigo
+        // (só comparecidos). Este painel só trata de quem compareceu (ver a nota
+        // de SPECIALTY_RULES), então o que não é comparecimento fica FORA da análise
+        // — mas nunca em silêncio: a contagem aparece no alerta do upload e num
+        // aviso fixo nos filtros (renderAttendanceNotice).
+        // Só sai o que é EXPLICITAMENTE ausência (falta ou presença ainda não marcada).
+        // Presença vazia (layout sem a coluna) ou texto desconhecido FICA: planilha
+        // antiga com outro vocabulário não pode perder paciente em silêncio.
+        // ================================================================
+        // Devolve a categoria de ausência, ou '' se a consulta entra na análise.
+        // 'faltou' = NÃO COMPARECEU/FALTOU; 'semPresenca' = AGUARDANDO RETORNO (a consulta
+        // pode ter acontecido, só não foi atualizada no Farol).
+        function getAbsenceKind(item) {
+            const s = normalizeStatusText(item.agendamento_status);
+            if (s.startsWith('NAO COMPARE') || s.startsWith('FALTOU') || s.startsWith('FALTA')) return 'faltou';
+            if (s === 'AGUARDANDO RETORNO') return 'semPresenca';
+            return '';
+        }
+
+        function splitByAttendance(records) {
+            const kept = [];
+            const excluded = {};
+            records.forEach(item => {
+                const kind = getAbsenceKind(item);
+                if (!kind) { kept.push(item); return; }
+                excluded[kind] = (excluded[kind] || 0) + 1;
+            });
+            return { kept, excluded, excludedTotal: records.length - kept.length };
+        }
+
+        const ABSENCE_LABELS = {
+            faltou: 'faltaram',
+            semPresenca: 'sem presença registrada (aguardando retorno)'
+        };
+        function describeExcludedAttendance(excluded) {
+            return Object.entries(excluded)
+                .map(([kind, n]) => `${n.toLocaleString('pt-BR')} ${ABSENCE_LABELS[kind]}`)
+                .join(' · ');
+        }
+
+        // Dados do último upload que o painel precisa lembrar depois do carregamento:
+        // o que ficou de fora por presença e se a planilha tem a trava do financeiro.
+        let importInfo = { excluded: {}, excludedTotal: 0, hasLockInfo: true };
+
+        // A trava (lock) só existe no layout completo (colunas ..._lock) e no "1 linha
+        // = 1 procedimento" (`Data Bloqueio`). Os dois `busca-*` não trazem — nesses a
+        // página de Faturamento mostraria TODA cirurgia como pendente, o que parece um
+        // resultado e é só ausência do dado (ver renderFaturamentoLockNotice).
+        function detectLockInfo(headers) {
+            return headers.includes('Data Bloqueio')
+                || headers.some(h => /_lock(_\d+)?$/.test(h));
+        }
+
+        function renderAttendanceNotice() {
+            const el = document.getElementById('attendanceNotice');
+            if (!el) return;
+            if (!importInfo.excludedTotal) {
+                el.classList.add('hidden');
+                el.textContent = '';
+                return;
+            }
+            el.textContent = `ℹ️ Fora da análise (o painel só trata de quem compareceu à consulta): ${describeExcludedAttendance(importInfo.excluded)}.`;
+            el.classList.remove('hidden');
+        }
+
+        function renderFaturamentoLockNotice() {
+            const el = document.getElementById('faturamentoLockNotice');
+            if (!el) return;
+            el.classList.toggle('hidden', importInfo.hasLockInfo || rawData.length === 0);
+        }
+
         const HEADER_ALIASES = {
             'Id paciente': 'clientes_id',
             'Paciente (nome)': 'clientes',
@@ -4840,8 +4938,25 @@
                             expandPackedProcedureColumn(records);
                         }
 
+                        // Só comparecidos entram na análise (ver "PRESENÇA NA
+                        // CONSULTA"). Se a planilha só tem faltosos, não troca a
+                        // base que já estava carregada.
+                        const attendance = splitByAttendance(records);
+                        if (attendance.kept.length === 0) {
+                            alert(`Nenhuma consulta com comparecimento foi encontrada na planilha (${describeExcludedAttendance(attendance.excluded)}). O painel só trata de quem compareceu à consulta.`);
+                            return;
+                        }
+                        records = attendance.kept;
+                        importInfo = {
+                            excluded: attendance.excluded,
+                            excludedTotal: attendance.excludedTotal,
+                            hasLockInfo: detectLockInfo(headers)
+                        };
+
                         rawData = records;
                         filteredData = [...rawData];
+                        renderAttendanceNotice();
+                        renderFaturamentoLockNotice();
                         populateFilterDropdowns();
                         updateDashboard();
                         populateFaturamentoFilters();
@@ -4852,8 +4967,14 @@
                         applyBenchmarkFilters();
 
                         let msg = `Planilha carregada com sucesso! ${parsedRecords.length} linha(s) lida(s).`;
-                        if (records.length !== parsedRecords.length) {
+                        if (attendance.excludedTotal === 0 && records.length !== parsedRecords.length) {
                             msg += `\n${records.length} consulta(s) após agrupar os procedimentos do mesmo paciente.`;
+                        }
+                        if (attendance.excludedTotal > 0) {
+                            msg += `\n\nℹ️ ${records.length} consulta(s) com comparecimento analisada(s). Ficaram de fora ${attendance.excludedTotal}: ${describeExcludedAttendance(attendance.excluded)} — o painel só trata de quem compareceu à consulta.`;
+                        }
+                        if (!importInfo.hasLockInfo) {
+                            msg += `\n\n⚠️ Esta planilha não traz a trava do financeiro: na página de Faturamento toda cirurgia realizada aparece como pendente.`;
                         }
                         if (dateWarnings.length) {
                             msg += `\n\n⚠️ Coluna(s) com datas em formato inconsistente (dd/mm e mm/dd misturados): ${dateWarnings.join(', ')}. Foram lidas como dd/mm/aaaa — confira essas datas.`;

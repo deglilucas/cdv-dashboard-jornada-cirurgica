@@ -172,7 +172,7 @@ As terciárias ficam **fora das métricas de conversão e SLA**: a chance de ind
 Quando o paciente já tem indicação cirúrgica, quem contata é a **clínica parceira** — é ela que tem a indicação e/ou realiza o exame no próprio local. A **central gestora** entra só no exame clínico/laboratorial (a clínica parceira não faz esse exame) e nas revisões internas de gestão. Tom sempre propositivo, nunca acusatório.
 
 **Presença ≠ jornada**
-"Compareceu"/"faltou" é campo de presença na consulta e **não** é status da jornada cirúrgica — nunca misturar os dois. O painel trabalha só com quem compareceu.
+"Compareceu"/"faltou" é campo de presença na consulta e **não** é status da jornada cirúrgica — nunca misturar os dois. O painel trabalha só com quem compareceu. Se o export trouxer faltosos (`NÃO COMPARECEU`) ou consultas com presença ainda não marcada (`AGUARDANDO RETORNO` na coluna de presença — não confundir com o status de jornada de mesmo nome), eles são **retirados na importação**, antes de qualquer cálculo, e a contagem do que ficou de fora é exibida ao usuário; presença vazia ou desconhecida mantém o registro. Datas em número de série do Excel devem ser convertidas como data sem fuso (o serial 46363 é 07/12/2026), nunca como meia-noite UTC.
 
 ### Detalhes de implementação que fazem diferença
 
